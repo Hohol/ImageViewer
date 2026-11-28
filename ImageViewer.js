@@ -3425,6 +3425,7 @@
     }
 
     function clearOverlay() {
+        stopOverlayNavigationRepeat();
         cancelImageNavigationSearch();
         if (!overlay) return;
         ivChatGPTNavigationDebug?.record('overlay-close');
@@ -4125,8 +4126,44 @@
         void openImageInNewTabInline(img);
     }, true);
 
+    // Modifier keys do not emit native key repeats. Arrows and Space use the
+    // browser's own repeat events; supply a typing-like delay only for Cmd/Alt.
+    let overlayNavigationRepeatKey = null;
+    let overlayNavigationRepeatTimer = null;
+
+    function stopOverlayNavigationRepeat() {
+        clearTimeout(overlayNavigationRepeatTimer);
+        overlayNavigationRepeatTimer = null;
+        overlayNavigationRepeatKey = null;
+    }
+
+    function startOverlayNavigationRepeat(key) {
+        if (overlayNavigationRepeatKey === key) return;
+        stopOverlayNavigationRepeat();
+        overlayNavigationRepeatKey = key;
+        const tick = () => {
+            if (!overlay || document.hidden || viewerHotkeysModalEl) {
+                stopOverlayNavigationRepeat();
+                return;
+            }
+            navigate(-1);
+            overlayNavigationRepeatTimer = setTimeout(tick, 50);
+        };
+        overlayNavigationRepeatTimer = setTimeout(tick, 400);
+    }
+
+    window.addEventListener('keyup', e => {
+        if (e.key === overlayNavigationRepeatKey) stopOverlayNavigationRepeat();
+    }, true);
+    window.addEventListener('blur', stopOverlayNavigationRepeat);
+    window.addEventListener('pagehide', stopOverlayNavigationRepeat);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stopOverlayNavigationRepeat();
+    });
+
     // Routed through the early window capture listener, ahead of site shortcuts.
     function handleOverlayKeydown(e) {
+        if (e.key !== overlayNavigationRepeatKey) stopOverlayNavigationRepeat();
         if (viewerHotkeysModalBlocksKeydown(e)) return;
         if (!overlay) return;
         if (e.code === 'KeyB' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
@@ -4186,6 +4223,10 @@
         } else if (['ArrowLeft', 'Meta', 'Alt'].includes(e.key)) {
             e.preventDefault();
             e.stopImmediatePropagation();
+            if (e.key === 'Meta' || e.key === 'Alt') {
+                if (overlayNavigationRepeatKey === e.key) return;
+                startOverlayNavigationRepeat(e.key);
+            }
             navigate(-1);
         }
     }

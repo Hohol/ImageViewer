@@ -3,6 +3,7 @@ const path = require('node:path');
 
 const scriptPath = path.resolve(__dirname, '../../ImageViewer.js');
 const sections = {
+  'shared/viewer/overlay-hotkeys': ['    // Modifier keys do not emit native key repeats.', "    document.addEventListener('keyup', e => {"],
   'chatgpt/retries': ['    const CHATGPT_RETRY_ATTEMPTS =', '    function createChatGPTGallery('],
   'shared/viewer/hotkey-image': ['    function pickBestVisibleEligibleImage()', '    // Find the target video for keyboard controls'],
   'shared/viewer/local-hotkeys': ['        let help = null;', "        window.addEventListener('hashchange'"],
