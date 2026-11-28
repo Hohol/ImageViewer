@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ImageViewer
 // @namespace    http://example.com/
-// @version      2.54
+// @version      2.55
 // @updateURL    https://raw.githubusercontent.com/Hohol/ImageViewer/main/ImageViewer.js
 // @downloadURL  https://raw.githubusercontent.com/Hohol/ImageViewer/main/ImageViewer.js
 // @description  Improves image and video UI on ChatGPT, Gemini, and Grok; browses local images in Chrome.
@@ -17,8 +17,6 @@
 // @exclude      *://*.grok.com/library*
 // @grant        none
 // @run-at       document-start
-//
-// Source: https://chatgpt.com/c/6827d896-1b44-8004-b7f3-80ce87de8778
 // ==/UserScript==
 
 (function() {
