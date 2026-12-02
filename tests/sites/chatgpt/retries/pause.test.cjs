@@ -71,6 +71,39 @@ test('an open editor counts as a mounted turn without its display bubble', () =>
   assert.equal(context.targetMounted({ turnKey: 'target' }), true);
 });
 
+test('an automatic edit replacement stays available off the bottom when its predecessor matches', async () => {
+  const previous = { id: 'preceding', querySelector: selector => selector === 'textarea' ? null : {} };
+  const replacement = { id: 'replacement', querySelector: selector => selector === 'textarea' ? null : {} };
+  let current = replacement;
+  let turns = [previous, replacement];
+  let text = 'draw again';
+  const status = { textContent: 'Attempt 1/10 · Generating' };
+  const context = vm.createContext({
+    Date, status, check() {}, editorSelector: 'textarea', turnSelector: '[data-turn-key]',
+    latest: () => current, key: turn => turn?.id, prompt: () => text,
+    timeline: () => ({ querySelectorAll: () => turns }),
+    latestPosition: () => ({ atLatest: false }),
+    setTimeout() { throw new Error('Own replacement must not pause'); },
+  });
+  vm.runInContext(block, context);
+  const session = { turnKey: 'original', prompt: text, allowTurnReplacement: true,
+    editReplacement: { knownTurns: new Set(['preceding', 'original']), previousTurn: 'preceding' } };
+  await context.waitFor(session, () => true, 5000, 'timed out');
+  assert.equal(status.textContent, 'Attempt 1/10 · Generating');
+  current = previous;
+  turns = [previous];
+  assert.equal(context.targetMounted(session), false, 'older matching history is rejected');
+  current = replacement;
+  turns = [{ id: 'unrelated' }, replacement];
+  assert.equal(context.targetMounted(session), false, 'a matching prompt needs the captured predecessor');
+  turns = [previous, replacement];
+  text = 'changed prompt';
+  assert.equal(context.targetMounted(session), false);
+  text = session.prompt;
+  session.allowTurnReplacement = false;
+  assert.equal(context.targetMounted(session), false, 'after adoption the target stays locked');
+});
+
 test('queued draw waits for the conversation tail before capturing its target', () => {
   let current = { id: 'older', querySelector: () => ({}) };
   let atLatest = false;

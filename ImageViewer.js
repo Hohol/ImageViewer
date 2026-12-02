@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ImageViewer
 // @namespace    http://example.com/
-// @version      2.55
+// @version      2.56
 // @updateURL    https://raw.githubusercontent.com/Hohol/ImageViewer/main/ImageViewer.js
 // @downloadURL  https://raw.githubusercontent.com/Hohol/ImageViewer/main/ImageViewer.js
 // @description  Improves image and video UI on ChatGPT, Gemini, and Grok; browses local images in Chrome.
@@ -780,7 +780,7 @@
     // ChatGPT drawing controls, generation notifications, and optional debug export.
     const CHATGPT_RETRY_ATTEMPTS = 10; // Maximum additional image-generation attempts.
     const CHATGPT_SHOW_DEBUG_LOG = false; // Show the downloadable debug log button.
-    const CHATGPT_TRACE_RETRY_POSITION = false; // Show the button while collecting retry diagnostics.
+    const CHATGPT_TRACE_RETRY_POSITION = true; // Show the button while collecting retry diagnostics.
     const CHATGPT_TRACE_GALLERY_CACHE = true; // Temporary diagnostics for passive capture during retries.
     const CHATGPT_TRACE_IMAGE_NOTIFICATIONS = false;
     const galleryCacheTraceKey = 'iv-chatgpt-gallery-cache-log';
@@ -1156,6 +1156,8 @@
                     time: new Date().toISOString(), event,
                     autosend: !!session.autosend, manualPrompt: !!session.manualPrompt,
                     expectedTurn: session.turnKey, previousTurn: session.previousTurn,
+                    editPreviousTurn: session.editReplacement?.previousTurn,
+                    currentKnownBeforeEdit: session.editReplacement?.knownTurns.has(key(current)),
                     currentTurn: key(current), mountedTurns: turns.map(key),
                     turnDetails: turns.filter((turn, index) => turn === expected || index >= turns.length - 3)
                         .map(retryTraceTurn),
@@ -1187,6 +1189,14 @@
                 return true;
             }
             if (!session.allowTurnReplacement || prompt(current).trim() !== session.prompt?.trim()) return false;
+            if (session.editReplacement && !current.querySelector(editorSelector)) {
+                const turns = Array.from(timeline()?.querySelectorAll(turnSelector) || []);
+                const index = turns.indexOf(current);
+                // Our resubmission can replace the edited turn ID. Its preceding
+                // message still anchors it even if ChatGPT leaves blank space below.
+                if (!session.editReplacement.knownTurns.has(key(current)) && index > 0 &&
+                    key(turns[index - 1]) === session.editReplacement.previousTurn) return true;
+            }
             // A newly submitted message follows the previous tail even when
             // ChatGPT leaves the viewport above the bottom of its response.
             // Older history cannot follow that previously captured tail.
@@ -1334,6 +1344,12 @@
                         return enabled(item) && item;
                     }, 5000, 'Send is unavailable');
                     // Do not rewrite the editor: this preserves the prompt and attachments.
+                    const turnsBeforeSend = Array.from(timeline()?.querySelectorAll(turnSelector) || []);
+                    const editedIndex = turnsBeforeSend.findIndex(item => key(item) === session.turnKey);
+                    session.editReplacement = {
+                        knownTurns: new Set(turnsBeforeSend.map(key)),
+                        previousTurn: key(turnsBeforeSend[editedIndex - 1]),
+                    };
                     session.allowTurnReplacement = true;
                     click(session, send, 'Send');
                     status.textContent = `Attempt ${attempt}/${session.limit} · Generating`;
@@ -1352,6 +1368,7 @@
                             started = true;
                             session.turnKey = key(current);
                             session.allowTurnReplacement = false;
+                            delete session.editReplacement;
                         }
                         if (!started && sessionTime(session) - sentAt > 15000) throw new Error('Generation did not start');
                         if (!started) return false;
