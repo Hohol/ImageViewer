@@ -889,9 +889,23 @@
             // Its own hidden bottom control confirms the tail is mounted even when
             // that spacer leaves us farther from the numerical scroll limit.
             const atTail = controls.length > 0 && controls.every((item) => item.getAttribute('aria-hidden') === 'true');
-            const atLatest = distance <= 100 || (turnVisible && atTail);
-            return { atLatest, distance, turnVisible, atTail,
-                reason: distance <= 100 ? 'near-scroll-end' : atLatest ? 'visible-tail-with-hidden-bottom-control' : 'away-from-latest' };
+            const row = turn.parentElement;
+            const block = row?.parentElement;
+            const extent = block?.parentElement;
+            const transcript = extent?.closest?.('[data-chatgpt-conversation-selection-target], [data-rail-chat-transcript], [data-thread-find-target="conversation"]');
+            const turns = Array.from(block?.querySelectorAll(turnSelector) || []);
+            // The virtualizer's mounted block reaches the end of its full extent.
+            // Blank space below the transcript need not be scrolled out of view.
+            const structuralTail = !!transcript && root.contains(transcript) &&
+                !!extent.style.height && !!block.style.marginTop &&
+                turns.at(-1) === turn && turns.length === block.children.length &&
+                turns.every((item, i) => item.parentElement === block.children[i]) &&
+                block.getBoundingClientRect().height > 0 && extent.getBoundingClientRect().height > 0 &&
+                Math.abs(block.getBoundingClientRect().bottom - extent.getBoundingClientRect().bottom) <= 2;
+            const atLatest = distance <= 100 || (turnVisible && (atTail || structuralTail));
+            return { atLatest, distance, turnVisible, atTail, structuralTail,
+                reason: distance <= 100 ? 'near-scroll-end' : turnVisible && structuralTail ?
+                    'visible-confirmed-last-turn' : atLatest ? 'visible-tail-with-hidden-bottom-control' : 'away-from-latest' };
         }
         const key = (turn) => turn?.getAttribute('data-turn-key');
         const state = (turn) => turn?.querySelector('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state');
@@ -1284,6 +1298,7 @@
                 const position = latestPosition(root, turn);
                 const rejection = !root ? 'timeline-missing' : !turn ? 'latest-turn-missing' :
                     !position.atLatest ? 'away-from-latest' : null;
+                recordRetryPosition(rejection && !session.manualPrompt ? 'retry-start-rejected' : 'retry-start-accepted', session);
                 if (rejection && !session.manualPrompt) {
                     throw new Error('Scroll to the latest message first');
                 }
