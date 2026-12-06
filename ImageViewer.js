@@ -825,19 +825,21 @@
         debugButton.style.gridRow = '4';
         debugButton.addEventListener('click', () => {
             let retryPosition = [];
+            let autosendPrompts = [];
             let galleryCache = [];
             let galleryRoutes = [];
             let galleryHistory = [];
             let galleryReconciliation = [];
             let imageNotifications = [];
             try { retryPosition = JSON.parse(sessionStorage.getItem(retryPositionStorageKey) || '[]'); } catch (_) {}
+            try { autosendPrompts = JSON.parse(sessionStorage.getItem(retryPositionStorageKey + '-autosend') || '[]'); } catch (_) {}
             try { galleryCache = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey) || '[]'); } catch (_) {}
             try { galleryRoutes = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey + '-routes') || '[]'); } catch (_) {}
             try { galleryHistory = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey + '-history') || '[]'); } catch (_) {}
             try { galleryReconciliation = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey + '-reconciliation') || '[]'); } catch (_) {}
             try { imageNotifications = JSON.parse(sessionStorage.getItem(imageNotificationTraceKey) || '[]'); } catch (_) {}
             const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(),
-                events: debugEvents, retryPosition, galleryCache, galleryRoutes, galleryHistory,
+                events: debugEvents, retryPosition, autosendPrompts, galleryCache, galleryRoutes, galleryHistory,
                 galleryReconciliation, imageNotifications }, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
@@ -1191,8 +1193,31 @@
                 sessionStorage.setItem(retryPositionStorageKey, JSON.stringify(events.slice(-100)));
             } catch (_) {} // Diagnostics must not interfere with retries.
         }
+        function traceAutosendPrompt(event, session, input) {
+            if (typeof CHATGPT_TRACE_RETRY_POSITION === 'undefined' || !CHATGPT_TRACE_RETRY_POSITION) return;
+            try {
+                const current = latest();
+                const entry = {
+                    event, previousTurn: session.previousTurn, currentTurn: key(current),
+                    expectedPrompt: session.prompt,
+                    composerText: input ? input.value ?? input.textContent ?? '' : undefined,
+                    inputConnected: input?.isConnected,
+                    submittedPrompt: prompt(current), responseIds: responseIds(current), state: state(current),
+                };
+                const signature = JSON.stringify(entry);
+                if (signature === session.lastAutosendPromptTrace) return;
+                session.lastAutosendPromptTrace = signature;
+                const storageKey = retryPositionStorageKey + '-autosend';
+                const events = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
+                events.push({ time: new Date().toISOString(), ...entry });
+                sessionStorage.setItem(storageKey, JSON.stringify(events.slice(-100)));
+            } catch (_) {} // Text diagnostics must not interfere with sending.
+        }
         function targetMounted(session) {
             const current = latest();
+            if (session.traceAutosend && current && key(current) !== session.previousTurn) {
+                traceAutosendPrompt('submitted-turn-observed', session);
+            }
             if (!current || (!current.querySelector('[data-user-message-bubble]') && !current.querySelector(editorSelector))) return false;
             if (key(current) === session.turnKey) return true;
             if (!session.turnKey) {
@@ -1461,6 +1486,8 @@
                 const input = composer()?.querySelector('[contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label="Ask ChatGPT"], textarea');
                 if (!input) throw new Error('Prompt field is unavailable');
                 check(session);
+                session.traceAutosend = true;
+                traceAutosendPrompt('before-write', session, input);
                 automaticClick = true;
                 try {
                     input.focus({ preventScroll: true });
@@ -1480,6 +1507,7 @@
                 } finally {
                     input.blur();
                     automaticClick = false;
+                    traceAutosendPrompt('after-write', session, input);
                 }
                 const send = await waitFor(session, () => {
                     if ((input.value ?? input.textContent ?? '').trim() !== 'd') throw new Error('Prompt changed');
@@ -1488,7 +1516,9 @@
                 }, 5000, 'Send is unavailable; d left in prompt field');
                 session.previousTurn = key(latest());
                 session.previousResponses = responseIds(latest());
+                traceAutosendPrompt('before-send-click', session, input);
                 click(session, send, 'Send');
+                traceAutosendPrompt('after-send-click', session, input);
                 session.autosend = false;
                 session.manualPrompt = true;
                 autosendButton.textContent = 'Draw when ready';
@@ -1595,6 +1625,10 @@
         // Reset completed status too, not just an active retry session. Our own
         // synchronous edit/send clicks and their native submit events are exempt.
         document.addEventListener('submit', (event) => {
+            if (run?.traceAutosend && composer()?.contains(event.target)) {
+                const input = composer()?.querySelector('[contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label="Ask ChatGPT"], textarea');
+                traceAutosendPrompt('composer-submit-event', run, input);
+            }
             if (automaticClick || panel.contains(event.target)) return;
             const form = event.target;
             if (composer()?.contains(form) || form.closest?.(turnSelector)?.querySelector(editorSelector)) manualSubmission(form);
@@ -1788,7 +1822,7 @@
             const turns = Array.from(root?.querySelectorAll(turnSelector) || []);
             const block = turns[0]?.parentElement?.parentElement;
             const transcript = transcriptAncestor(block);
-            // Only reconcile a contiguous virtualizer window whose content is settled.
+            // Wait for settled content, but do not infer coverage of unmounted turns.
             if (!transcript ||
                 !root.contains(transcript) || turns.length !== block.children.length ||
                 turns.some((turn, i) => turn.parentElement !== block.children[i] ||
@@ -1831,18 +1865,25 @@
             }
             const mountedKeys = new Set(keys);
             const imageSet = new Set(items.map(item => item.key));
-            const ranks = keys.map(key => turnOrder.indexOf(key)).filter(index => index >= 0);
-            const start = mountedTurnBoundary(root, turns.at(-1), -1) ? 0 : Math.min(...ranks);
-            const end = Math.max(...ranks);
-            const covered = new Set(turnOrder.slice(start, end + 1));
-            const stale = [...records.values()].filter(record =>
-                !imageSet.has(record.key) && (mountedKeys.has(record.turn) || covered.has(record.turn)))
-                .map(record => record.key);
+            const messageIds = new Map(turns.map(turn => [turnKey(turn),
+                new Set(Array.from(turn.querySelectorAll('[data-chatgpt-search-message-ids], [data-message-id]'))
+                    .flatMap(node => (node.getAttribute('data-chatgpt-search-message-ids') ||
+                        node.getAttribute('data-message-id') || '').split(/\s+/)))]));
+            const stale = [...records.values()].filter(record => {
+                if (imageSet.has(record.key) || !mountedKeys.has(record.turn)) return false;
+                const message = JSON.parse(record.key)[1];
+                if (messageIds.get(record.turn)?.has(message)) return false;
+                // A replacement generated response in this same completed turn is
+                // positive evidence. Missing turns or lazy images alone prove nothing.
+                return items.some(item => item.turn === record.turn &&
+                    item.img.getAttribute('alt')?.startsWith('Generated image') &&
+                    JSON.parse(item.key)[1] !== message);
+            }).map(record => record.key);
             traceReconciliation('checked', root, turns, {
-                coversChatStart: start === 0, coveredTurns: [...covered], staleKeys: stale,
+                deletionRule: 'loaded-generated-replacement-in-same-turn', staleKeys: stale,
                 retainedKeys: [...records.keys()].filter(key => !stale.includes(key)),
             });
-            removeStaleImages(stale, 'settled-transcript-window');
+            removeStaleImages(stale, 'loaded-response-replacement');
         }
         function openCacheDatabase() {
             return cacheDatabase ??= new Promise(resolve => {
