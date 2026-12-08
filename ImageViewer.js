@@ -826,6 +826,7 @@
         debugButton.addEventListener('click', () => {
             let retryPosition = [];
             let autosendPrompts = [];
+            let queuedDraws = [];
             let galleryCache = [];
             let galleryRoutes = [];
             let galleryHistory = [];
@@ -833,13 +834,14 @@
             let imageNotifications = [];
             try { retryPosition = JSON.parse(sessionStorage.getItem(retryPositionStorageKey) || '[]'); } catch (_) {}
             try { autosendPrompts = JSON.parse(sessionStorage.getItem(retryPositionStorageKey + '-autosend') || '[]'); } catch (_) {}
+            try { queuedDraws = JSON.parse(sessionStorage.getItem(retryPositionStorageKey + '-queue') || '[]'); } catch (_) {}
             try { galleryCache = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey) || '[]'); } catch (_) {}
             try { galleryRoutes = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey + '-routes') || '[]'); } catch (_) {}
             try { galleryHistory = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey + '-history') || '[]'); } catch (_) {}
             try { galleryReconciliation = JSON.parse(sessionStorage.getItem(galleryCacheTraceKey + '-reconciliation') || '[]'); } catch (_) {}
             try { imageNotifications = JSON.parse(sessionStorage.getItem(imageNotificationTraceKey) || '[]'); } catch (_) {}
             const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(),
-                events: debugEvents, retryPosition, autosendPrompts, galleryCache, galleryRoutes, galleryHistory,
+                events: debugEvents, retryPosition, autosendPrompts, queuedDraws, galleryCache, galleryRoutes, galleryHistory,
                 galleryReconciliation, imageNotifications }, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
@@ -1160,16 +1162,17 @@
                 })),
             };
         }
-        function recordRetryPosition(event, session) {
+        function recordRetryPosition(event, session, detail = {}) {
             try {
                 if (!CHATGPT_TRACE_RETRY_POSITION) return;
                 const root = timeline();
                 const turns = Array.from(root?.querySelectorAll(turnSelector) || []);
                 const current = turns.at(-1);
                 const expected = turns.find(turn => key(turn) === session.turnKey);
-                const events = JSON.parse(sessionStorage.getItem(retryPositionStorageKey) || '[]');
+                const storageKey = event.startsWith('queue-') ? retryPositionStorageKey + '-queue' : retryPositionStorageKey;
+                const events = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
                 events.push({
-                    time: new Date().toISOString(), event,
+                    time: new Date().toISOString(), event, ...detail,
                     autosend: !!session.autosend, manualPrompt: !!session.manualPrompt,
                     expectedTurn: session.turnKey, previousTurn: session.previousTurn,
                     editPreviousTurn: session.editReplacement?.previousTurn,
@@ -1190,8 +1193,32 @@
                             item => ({ insideTimeline: root.contains(item), hidden: item.getAttribute('aria-hidden') })),
                     },
                 });
-                sessionStorage.setItem(retryPositionStorageKey, JSON.stringify(events.slice(-100)));
+                sessionStorage.setItem(storageKey, JSON.stringify(events.slice(-100)));
             } catch (_) {} // Diagnostics must not interfere with retries.
+        }
+        function traceQueuedTarget(session, current, bound = false) {
+            if (typeof CHATGPT_TRACE_RETRY_POSITION === 'undefined' || !CHATGPT_TRACE_RETRY_POSITION) return;
+            try {
+                const turns = Array.from(timeline()?.querySelectorAll(turnSelector) || []);
+                const keys = turns.map(key);
+                if (bound) {
+                    session.debugQueuedTarget = current;
+                    session.debugQueuedTurns = keys;
+                }
+                const signature = JSON.stringify([session.turnKey, keys, state(current),
+                    responseIds(current), !!current?.querySelector(editorSelector)]);
+                if (!bound && signature === session.debugQueuedSignature) return;
+                session.debugQueuedSignature = signature;
+                const initial = session.debugQueuedTurns || [];
+                recordRetryPosition(bound ? 'queue-target-bound' : 'queue-target-changed', session, {
+                    boundTargetConnected: session.debugQueuedTarget?.isConnected,
+                    boundTargetCurrentKey: key(session.debugQueuedTarget),
+                    boundTargetStillLast: session.debugQueuedTarget === current,
+                    addedTurnsSinceBinding: keys.filter(id => !initial.includes(id)),
+                    removedTurnsSinceBinding: initial.filter(id => !keys.includes(id)),
+                    initialScrollPending: !!session.initialScrollUntil,
+                });
+            } catch (_) {} // Queue tracing must not affect target selection.
         }
         function traceAutosendPrompt(event, session, input) {
             if (typeof CHATGPT_TRACE_RETRY_POSITION === 'undefined' || !CHATGPT_TRACE_RETRY_POSITION) return;
@@ -1215,6 +1242,7 @@
         }
         function targetMounted(session) {
             const current = latest();
+            if (session.autosend) traceQueuedTarget(session, current);
             if (session.traceAutosend && current && key(current) !== session.previousTurn) {
                 traceAutosendPrompt('submitted-turn-observed', session);
             }
@@ -1224,7 +1252,10 @@
                 if (!latestPosition(timeline(), current).atLatest) return false;
                 // A queued draw can start while ChatGPT is showing older history.
                 // Capture its target only after the conversation tail is available.
-                if (session.autosend) session.turnKey = key(current);
+                if (session.autosend) {
+                    session.turnKey = key(current);
+                    traceQueuedTarget(session, current, true);
+                }
                 return true;
             }
             if (!session.allowTurnReplacement || prompt(current).trim() !== session.prompt?.trim()) return false;
@@ -1453,16 +1484,19 @@
         async function startQueuedDraw(session) {
             const root = timeline();
             if (!latestPosition(root, latest()).atLatest) {
+                recordRetryPosition('queue-before-scroll', session);
                 status.textContent = 'Going to the latest message…';
                 session.initialScrollUntil = Date.now() + 2000;
                 if (root) {
                     const reverse = getComputedStyle(root).flexDirection === 'column-reverse';
                     root.scrollTo({ top: reverse ? 0 : root.scrollHeight, behavior: 'instant' });
+                    recordRetryPosition('queue-after-scroll', session);
                 }
                 // Give the virtualized transcript time to replace the older turns
                 // before binding the queued draw to the last mounted turn.
                 await new Promise(resolve => setTimeout(resolve, 250));
                 if (run !== session) return;
+                recordRetryPosition('queue-after-scroll-settle', session);
             }
             await autosend(session);
         }
