@@ -1394,19 +1394,6 @@
                 for (let attempt = 1; attempt <= session.limit; attempt++) {
                     await waitFor(session, () => true, 5000, 'Message unavailable');
                     turn = latest();
-                    if (key(turn) !== session.turnKey || prompt(turn) !== session.prompt) throw new Error('Message changed');
-                    if (busy(turn)) throw new Error('Another generation started');
-                    if (attempt > 1 || waitingForInitial) {
-                        const until = sessionTime(session) + 3000;
-                        await waitFor(session, () => {
-                            const remaining = Math.ceil((until - sessionTime(session)) / 1000);
-                            if (remaining <= 0) return true;
-                            status.textContent = `Attempt ${attempt}/${session.limit} · Retry in ${remaining}s`;
-                            return false;
-                        }, 4000, 'Retry delay interrupted');
-                    }
-                    await waitFor(session, () => true, 5000, 'Message unavailable');
-                    turn = latest();
                     if (key(turn) !== session.turnKey || prompt(turn) !== session.prompt || busy(turn)) {
                         throw new Error('Message changed');
                     }

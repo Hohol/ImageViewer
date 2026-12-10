@@ -228,10 +228,8 @@ const status = () => document.querySelector('#iv-chatgpt-retries [role="status"]
   generation++;
   promptText = 'd';
   mount('complete');
-  for (const seconds of [3, 2, 1]) {
-    await until(() => status() === `Attempt 1/3 · Retry in ${seconds}s`);
-    check(sends === 0, `initial failure countdown shows ${seconds}s before retrying`);
-  }
+  await delay(350);
+  check(sends === 0, 'initial failure still waits for completion to settle before retrying');
   await until(() => status() === 'Image generated (1 retries)');
   check(sends === 1, 'failed manual d automatically retries; automatic d submissions do not restart the loop');
 
