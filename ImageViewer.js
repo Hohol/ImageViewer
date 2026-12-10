@@ -924,6 +924,8 @@
             .find((item) => (item.getAttribute('aria-label') || item.textContent).trim().toLowerCase() === name);
         const enabled = (item) => item && !item.disabled && item.getAttribute('aria-disabled') !== 'true';
         const images = (turn) => Array.from(turn?.querySelectorAll('img[alt^="Generated image"]') || []);
+        const hasLimitError = turn => Array.from(turn?.querySelectorAll('[role="alert"]') || [])
+            .some(alert => /^You've hit your limit\. Please try again later\./i.test(alert.textContent.trim()));
         const responseIds = (turn) => Array.from(turn?.querySelectorAll('[data-chatgpt-search-message-ids]') || [])
             .filter((item) => !item.matches('[data-chatgpt-search-unit-key$=":user"]'))
             .map((item) => item.getAttribute('data-chatgpt-search-message-ids')).join('|');
@@ -1359,7 +1361,7 @@
                     throw new Error('Scroll to the latest message first');
                 }
                 if (turn.querySelector(editorSelector)) throw new Error('Finish editing the message first');
-                if (!session.manualPrompt && !editButton(turn) && !busy(turn)) throw new Error('Edit message control is unavailable');
+                if (!session.manualPrompt && !editButton(turn) && !busy(turn) && !hasLimitError(turn)) throw new Error('Edit message control is unavailable');
                 session.turnKey = key(turn);
                 session.prompt = prompt(turn);
                 session.allowTurnReplacement = false;
@@ -1371,10 +1373,10 @@
                     await waitFor(session, () => {
                         const current = latest();
                         if (key(current) !== session.turnKey) throw new Error('Message changed');
-                        if (state(current) !== 'complete' || busy(current)) { completedAt = 0; return false; }
+                        if ((state(current) !== 'complete' && !hasLimitError(current)) || busy(current)) { completedAt = 0; return false; }
                         const generated = images(current);
                         if (generated.some((img) => img.complete && img.naturalWidth > 0)) return true;
-                        if (generated.length || !enabled(editButton(current))) return false;
+                        if (generated.length || (!enabled(editButton(current)) && !hasLimitError(current))) return false;
                         if (!completedAt) completedAt = sessionTime(session);
                         return sessionTime(session) - completedAt >= 2000;
                     }, 15 * 60 * 1000, 'Generation timed out; retries stopped');
@@ -1406,23 +1408,39 @@
                     status.textContent = `Attempt ${attempt}/${session.limit} · Editing`;
                     const oldIds = responseIds(turn);
                     const oldImages = new Set(images(turn).map((img) => img.currentSrc || img.src));
-                    rememberPreEditImages(turn);
-                    click(session, editButton(turn), 'Edit message');
-                    await waitFor(session, () => latest()?.querySelector(editorSelector),
-                        5000, 'Could not open message editor');
-                    const send = await waitFor(session, () => {
-                        const item = namedButton(latest(), 'send');
-                        return enabled(item) && item;
-                    }, 5000, 'Send is unavailable');
-                    // Do not rewrite the editor: this preserves the prompt and attachments.
-                    const turnsBeforeSend = Array.from(timeline()?.querySelectorAll(turnSelector) || []);
-                    const editedIndex = turnsBeforeSend.findIndex(item => key(item) === session.turnKey);
-                    session.editReplacement = {
-                        knownTurns: new Set(turnsBeforeSend.map(key)),
-                        previousTurn: key(turnsBeforeSend[editedIndex - 1]),
-                    };
-                    session.allowTurnReplacement = true;
-                    click(session, send, 'Send');
+                    if (hasLimitError(turn)) {
+                        status.textContent = `Attempt ${attempt}/${session.limit} · Sending d`;
+                        debugLog('retry-limit-error-new-draw', { turn: key(turn), attempt, limit: session.limit });
+                        await sendNewDraw(session);
+                        session.prompt = 'd';
+                        session.manualPrompt = true;
+                        session.allowTurnReplacement = true;
+                        await waitFor(session, () => {
+                            const current = latest();
+                            return key(current) !== session.previousTurn &&
+                                !current?.querySelector(editorSelector) && prompt(current).trim() === 'd';
+                        }, 15000, 'Submitted prompt did not appear');
+                        session.turnKey = key(latest());
+                        session.allowTurnReplacement = false;
+                    } else {
+                        rememberPreEditImages(turn);
+                        click(session, editButton(turn), 'Edit message');
+                        await waitFor(session, () => latest()?.querySelector(editorSelector),
+                            5000, 'Could not open message editor');
+                        const send = await waitFor(session, () => {
+                            const item = namedButton(latest(), 'send');
+                            return enabled(item) && item;
+                        }, 5000, 'Send is unavailable');
+                        // Do not rewrite the editor: this preserves the prompt and attachments.
+                        const turnsBeforeSend = Array.from(timeline()?.querySelectorAll(turnSelector) || []);
+                        const editedIndex = turnsBeforeSend.findIndex(item => key(item) === session.turnKey);
+                        session.editReplacement = {
+                            knownTurns: new Set(turnsBeforeSend.map(key)),
+                            previousTurn: key(turnsBeforeSend[editedIndex - 1]),
+                        };
+                        session.allowTurnReplacement = true;
+                        click(session, send, 'Send');
+                    }
                     status.textContent = `Attempt ${attempt}/${session.limit} · Generating`;
                     const sentAt = sessionTime(session);
                     let started = false;
@@ -1443,7 +1461,7 @@
                         }
                         if (!started && sessionTime(session) - sentAt > 15000) throw new Error('Generation did not start');
                         if (!started) return false;
-                        if (state(current) !== 'complete' || busy(current)) { completedAt = 0; return false; }
+                        if ((state(current) !== 'complete' && !hasLimitError(current)) || busy(current)) { completedAt = 0; return false; }
                         if (!completedAt) completedAt = sessionTime(session);
                         const generated = images(current).filter((img) => !oldImages.has(img.currentSrc || img.src));
                         if (generated.some((img) => img.complete && img.naturalWidth > 0)) return true;
@@ -1505,7 +1523,7 @@
                 let completedAt = 0;
                 await waitFor(session, () => {
                     const turn = latest();
-                    if (!turn || state(turn) !== 'complete' || busy(turn)) { completedAt = 0; return false; }
+                    if (!turn || (state(turn) !== 'complete' && !hasLimitError(turn)) || busy(turn)) { completedAt = 0; return false; }
                     if (turn.querySelector(editorSelector)) throw new Error('Finish editing the message first');
                     const generated = images(turn);
                     if (generated.some(img => img.complete && img.naturalWidth > 0)) return true;
@@ -1517,42 +1535,7 @@
                     finish('Image generated (0 retries)');
                     return;
                 }
-                const input = composer()?.querySelector('[contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label="Ask ChatGPT"], textarea');
-                if (!input) throw new Error('Prompt field is unavailable');
-                check(session);
-                session.traceAutosend = true;
-                traceAutosendPrompt('before-write', session, input);
-                automaticClick = true;
-                try {
-                    input.focus({ preventScroll: true });
-                    if (input instanceof HTMLTextAreaElement) {
-                        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'd');
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                    } else {
-                        const selection = window.getSelection();
-                        const range = document.createRange();
-                        range.selectNodeContents(input);
-                        selection.removeAllRanges();
-                        selection.addRange(range);
-                        if (!document.execCommand('insertText', false, 'd')) {
-                            throw new Error('Could not enter d in the prompt field');
-                        }
-                    }
-                } finally {
-                    input.blur();
-                    automaticClick = false;
-                    traceAutosendPrompt('after-write', session, input);
-                }
-                const send = await waitFor(session, () => {
-                    if ((input.value ?? input.textContent ?? '').trim() !== 'd') throw new Error('Prompt changed');
-                    if (busy(latest())) throw new Error('Another generation started');
-                    return Array.from(composer()?.querySelectorAll('button') || []).find(isPromptSend);
-                }, 5000, 'Send is unavailable; d left in prompt field');
-                session.previousTurn = key(latest());
-                session.previousResponses = responseIds(latest());
-                traceAutosendPrompt('before-send-click', session, input);
-                click(session, send, 'Send');
-                traceAutosendPrompt('after-send-click', session, input);
+                await sendNewDraw(session);
                 session.autosend = false;
                 session.manualPrompt = true;
                 autosendButton.textContent = 'Draw when ready';
@@ -1563,6 +1546,44 @@
             } catch (error) {
                 if (run === session) finish(error.message, true);
             }
+        }
+        async function sendNewDraw(session) {
+            const input = composer()?.querySelector('[contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label="Ask ChatGPT"], textarea');
+            if (!input) throw new Error('Prompt field is unavailable');
+            check(session);
+            session.traceAutosend = true;
+            traceAutosendPrompt('before-write', session, input);
+            automaticClick = true;
+            try {
+                input.focus({ preventScroll: true });
+                if (input instanceof HTMLTextAreaElement) {
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'd');
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                } else {
+                    const selection = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(input);
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                    if (!document.execCommand('insertText', false, 'd')) {
+                        throw new Error('Could not enter d in the prompt field');
+                    }
+                }
+            } finally {
+                input.blur();
+                automaticClick = false;
+                traceAutosendPrompt('after-write', session, input);
+            }
+            const send = await waitFor(session, () => {
+                if ((input.value ?? input.textContent ?? '').trim() !== 'd') throw new Error('Prompt changed');
+                if (busy(latest())) throw new Error('Another generation started');
+                return Array.from(composer()?.querySelectorAll('button') || []).find(isPromptSend);
+            }, 5000, 'Send is unavailable; d left in prompt field');
+            session.previousTurn = key(latest());
+            session.previousResponses = responseIds(latest());
+            traceAutosendPrompt('before-send-click', session, input);
+            click(session, send, 'Send');
+            traceAutosendPrompt('after-send-click', session, input);
         }
         function isPromptSend(item) {
             if (!enabled(item)) return false;
