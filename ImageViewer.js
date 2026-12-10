@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ImageViewer
 // @namespace    http://example.com/
-// @version      2.56
+// @version      2.57
 // @updateURL    https://raw.githubusercontent.com/Hohol/ImageViewer/main/ImageViewer.js
 // @downloadURL  https://raw.githubusercontent.com/Hohol/ImageViewer/main/ImageViewer.js
 // @description  Improves image and video UI on ChatGPT, Gemini, and Grok; browses local images in Chrome.
@@ -1346,12 +1346,12 @@
             try {
                 if (session.manualPrompt) {
                     session.turnKey = session.previousTurn;
-                    session.prompt = 'd';
+                    session.prompt = session.submittedPrompt || 'd';
                     session.allowTurnReplacement = true;
                     status.textContent = `Attempt 0/${session.limit} · Generating`;
                     await waitFor(session, () => {
                         const current = latest();
-                        if (!current || current.querySelector(editorSelector) || prompt(current).trim() !== 'd') return false;
+                        if (!current || current.querySelector(editorSelector) || prompt(current).trim() !== session.prompt) return false;
                         return key(current) !== session.previousTurn ||
                             (!!responseIds(current) && responseIds(current) !== session.previousResponses);
                     }, 15000, 'Submitted prompt did not appear');
@@ -1529,7 +1529,9 @@
                     finish('Image generated (0 retries)');
                     return;
                 }
-                await sendNewDraw(session);
+                const text = retryReply(latest()) || 'd';
+                await sendNewDraw(session, text);
+                session.submittedPrompt = text;
                 session.autosend = false;
                 session.manualPrompt = true;
                 autosendButton.textContent = 'Draw when ready';

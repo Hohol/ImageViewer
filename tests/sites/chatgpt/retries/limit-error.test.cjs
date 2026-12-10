@@ -72,3 +72,46 @@ for (const succeeds of [false, true]) {
   });
 }
 }
+
+const autosend = source.slice(source.indexOf('        async function autosend(session)'),
+  source.indexOf('        async function sendNewDraw('));
+for (const [response, expected] of [['I can draw that.', 'ok draw'], ['Please try again.', 'd']]) {
+  test(`queued draw sends ${expected} and hands that prompt to retries`, async () => {
+    let now = 100, outcome, sends = 0;
+    let current = { id: 'original', text: 'Draw a tree', generated: [],
+      querySelector: selector => selector === 'textarea' ? null : { textContent: response },
+      querySelectorAll: () => [] };
+    const session = { conversation: 'chat', limit: 2, autosend: true };
+    const context = vm.createContext({
+      latest: () => current, timeline: () => ({}), latestPosition: () => ({ atLatest: true }),
+      key: t => t?.id, prompt: t => t.text, responseIds: t => 'response-' + t.id,
+      state: () => 'complete', busy: () => false, images: t => t.generated,
+      editButton: () => null, enabled: Boolean, editorSelector: 'textarea',
+      recordRetryPosition() {}, status: {}, run: session,
+      autosendButton: {}, button: {}, setRetryButtonActive() {},
+      sessionTime: () => now,
+      finish: (text, failed) => { outcome = { text, failed }; },
+      async waitFor(s, predicate) {
+        for (let i = 0; i < 30; i++) {
+          if (predicate()) return;
+          now += 1000;
+        }
+        throw new Error('Unexpected stalled wait');
+      },
+      async sendNewDraw(s, text) {
+        assert.equal(text, expected);
+        s.previousTurn = current.id;
+        sends++;
+        current = { ...current, id: 'submitted', text,
+          generated: [{ src: 'new-image', complete: true, naturalWidth: 100 }] };
+      },
+      click() { assert.fail('Successful queued draw must not edit'); },
+    });
+    vm.runInContext(detector + retry + autosend, context);
+    await context.autosend(session);
+    assert.equal(sends, 1);
+    assert.equal(session.prompt, expected);
+    assert.equal(outcome.text, 'Image generated (0 retries)');
+    assert.equal(outcome.failed, undefined);
+  });
+}
