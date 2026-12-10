@@ -19,11 +19,26 @@ test('limit fallback matches the actual alert and ignores ordinary response text
   assert.equal(vm.runInContext('hasLimitError(turn)', context), false);
 });
 
+test('retry reply checks the assistant response prefix only', () => {
+  const context = vm.createContext({});
+  vm.runInContext(detector, context);
+  for (const [text, expected] of [
+    ['I can draw that.', 'ok draw'], ['  I can help.', 'ok draw'],
+    ['I cannot draw that.', null], ['Sure, I can draw that.', null], ['', null],
+  ]) {
+    context.turn = { querySelectorAll: () => [], querySelector: () => ({ textContent: text }) };
+    assert.equal(vm.runInContext('retryReply(turn)', context), expected, text);
+  }
+  context.turn = { textContent: 'I can draw that.', querySelectorAll: () => [], querySelector: () => null };
+  assert.equal(vm.runInContext('retryReply(turn)', context), null);
+});
+
+for (const fallback of ['d', 'ok draw']) {
 for (const succeeds of [false, true]) {
-  test('new d fallback ' + (succeeds ? 'recognizes success' : 'obeys the attempt limit without editing'), async () => {
+  test('new ' + fallback + ' fallback ' + (succeeds ? 'recognizes success' : 'obeys the attempt limit without editing'), async () => {
     let now = 100, sent = 0, outcome;
-    let current = { id: 'original', text: 'Draw a tree', generated: [], querySelector: () => null,
-      querySelectorAll: () => [{ textContent: "You've hit your limit. Please try again later." }] };
+    let current = { id: 'original', text: 'Draw a tree', generated: [], querySelector: selector => selector === 'textarea' ? null : { textContent: 'I can draw that.' },
+      querySelectorAll: () => fallback === 'd' ? [{ textContent: "You've hit your limit. Please try again later." }] : [] };
     const session = { conversation: 'chat', limit: 2 };
     const context = vm.createContext({
       latest: () => current, timeline: () => ({}), latestPosition: () => ({ atLatest: true }),
@@ -40,10 +55,11 @@ for (const succeeds of [false, true]) {
         }
         throw new Error('Unexpected stalled wait');
       },
-      async sendNewDraw(s) {
+      async sendNewDraw(s, text) {
+        assert.equal(text, fallback);
         s.previousTurn = current.id;
         sent++;
-        current = { ...current, id: 'new-' + sent, text: 'd',
+        current = { ...current, id: 'new-' + sent, text: fallback,
           generated: succeeds ? [{ src: 'new-image', complete: true, naturalWidth: 100 }] : [] };
       },
       click() { assert.fail('Limit banner must never use Edit'); },
@@ -54,4 +70,5 @@ for (const succeeds of [false, true]) {
     assert.equal(outcome.text, succeeds ? 'Image generated (1 retries)' : 'Attempt limit reached (2)');
     assert.equal(outcome.failed, succeeds ? undefined : true);
   });
+}
 }
